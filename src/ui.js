@@ -903,7 +903,7 @@ function bindTip(el, html) {
 }
 function consHead(c) {
   const d = F.consDef(c);
-  return `<div class="sh-head"><div class="sh-icon k-${c.kind}" style="color:${c.kind === 'etoile' ? 'var(--gold)' : c.kind === 'spectre' ? 'var(--cyan)' : '#d6a8ff'}">${consIcon(c)}</div><div><div class="sh-name">${esc(d.name)}</div><div class="sh-rar">${KIND_NAME[c.kind]}</div></div></div>`;
+  return `<div class="sh-head"><div class="sh-icon k-${c.kind}" style="color:${c.kind === 'etoile' ? 'var(--gold)' : c.kind === 'spectre' ? 'var(--cyan)' : 'var(--arc-ink)'}">${consIcon(c)}</div><div><div class="sh-name">${esc(d.name)}</div><div class="sh-rar">${KIND_NAME[c.kind]}</div></div></div>`;
 }
 function charmTipHTML(i) {
   const run = ui.run, inst = run.charms[i]; if (!inst) return '';
@@ -1204,7 +1204,7 @@ function shopItemInfo(kind, i) {
       desc = 'S\'ajoute à ton paquet.'; extra = `<div class="sh-extra">${cardDesc(it.card)}</div>`;
     } else {
       const d = F.consDef(it.cons);
-      head = `<div class="sh-head"><div class="sh-icon" style="color:${it.kind === 'etoile' ? 'var(--gold)' : it.kind === 'spectre' ? 'var(--cyan)' : '#d6a8ff'}">${consIcon(it.cons)}</div><div><div class="sh-name">${esc(d.name)}</div><div class="sh-rar">${KIND_NAME[it.kind]}</div></div></div>`;
+      head = `<div class="sh-head"><div class="sh-icon" style="color:${it.kind === 'etoile' ? 'var(--gold)' : it.kind === 'spectre' ? 'var(--cyan)' : 'var(--arc-ink)'}">${consIcon(it.cons)}</div><div><div class="sh-name">${esc(d.name)}</div><div class="sh-rar">${KIND_NAME[it.kind]}</div></div></div>`;
       desc = d.desc; if (it.kind === 'etoile') extra = `<div class="sh-extra">${levelLine(run, d.type)}</div>`;
       canUse = true;
       if (!F.consRoom(run)) note = 'Plus de place pour les consommables : utilise-le directement.';
@@ -1347,6 +1347,9 @@ function openOptions(inRun) {
 function toTitle() {
   show('title'); BG.set('normal');
   $('#bContinue').hidden = !Store.get('run', null);
+  // Un seul bouton doré : quand une partie peut reprendre, « Nouvelle partie » passe au second plan
+  $('#bPlay').classList.toggle('b-gold', $('#bContinue').hidden);
+  $('#bPlay').classList.toggle('b-purple', !$('#bContinue').hidden);
   $('#record').textContent = prog.maxAnte ? `Record : ante ${prog.maxAnte} · meilleure main ${fmt(prog.bestHand)}${prog.wins ? ' · ' + prog.wins + ' victoire' + (prog.wins > 1 ? 's' : '') : ''}` : '';
   $('#titleCards').innerHTML = [{ id: 't1', rank: 1, suit: 'S', ed: 'prisme' }, { id: 't2', rank: 13, suit: 'H', enh: 'or', seal: 'rouge' }, { id: 't3', rank: 7, suit: 'D', enh: 'feu' }]
     .map((c, i) => cardHTML(c).replace('class="card', `style="--i:${i}" class="card`)).join('');
@@ -1398,10 +1401,10 @@ function openCollection(tab) {
     const seen = ids.filter(id => prog.seen[id]).length;
     body = `<p>${seen} / ${ids.length} découverts</p><div class="colgrid">${ids.map(id => { const d = F.CHARMS[id], s = prog.seen[id]; return `<button class="colitem r-${d.rarity} ${s ? '' : 'unseen'}" data-id="${id}">${charmIcon(id)}<span>${s ? esc(d.name) : '???'}</span></button>`; }).join('')}</div>`;
   } else if (tab === 'cons') {
-    const g = (kind, src) => Object.keys(src).map(id => `<button class="colitem" data-cons="${kind}:${id}" style="--rc:${kind === 'etoile' ? 'var(--gold)' : kind === 'spectre' ? 'var(--cyan)' : 'var(--purple)'}"><span style="color:${kind === 'etoile' ? 'var(--gold)' : kind === 'spectre' ? 'var(--cyan)' : '#d6a8ff'};display:contents">${consIcon({ kind, id })}</span><span>${esc(src[id].name)}</span></button>`).join('');
-    body = `<h3 style="margin:0;color:#d6a8ff">Arcanes</h3><div class="colgrid">${g('arcane', F.ARCANES)}</div><h3 style="margin:0;color:var(--gold)">Étoiles</h3><div class="colgrid">${g('etoile', F.ETOILES)}</div><h3 style="margin:0;color:var(--cyan)">Spectres</h3><div class="colgrid">${g('spectre', F.SPECTRES)}</div>`;
+    const g = (kind, src) => Object.keys(src).map(id => `<button class="colitem" data-cons="${kind}:${id}" style="--rc:${kind === 'etoile' ? 'var(--gold)' : kind === 'spectre' ? 'var(--cyan)' : 'var(--purple)'}"><span style="color:${kind === 'etoile' ? 'var(--gold)' : kind === 'spectre' ? 'var(--cyan)' : 'var(--arc-ink)'};display:contents">${consIcon({ kind, id })}</span><span>${esc(src[id].name)}</span></button>`).join('');
+    body = `<h3 style="margin:0;color:var(--arc-ink)">Arcanes</h3><div class="colgrid">${g('arcane', F.ARCANES)}</div><h3 style="margin:0;color:var(--gold)">Étoiles</h3><div class="colgrid">${g('etoile', F.ETOILES)}</div><h3 style="margin:0;color:var(--cyan)">Spectres</h3><div class="colgrid">${g('spectre', F.SPECTRES)}</div>`;
   } else if (tab === 'boss') {
-    body = `<div class="kv">${Object.values(F.BOSSES).map(b => `<span style="color:${b.final ? 'var(--gold)' : '#ff8095'}">${esc(b.name)}${b.final ? ' (final)' : ''}</span><span style="font-family:var(--f-text);font-size:13px;color:var(--dim);text-align:right">${esc(b.rule)}</span>`).join('')}</div>`;
+    body = `<div class="kv">${Object.values(F.BOSSES).map(b => `<span style="color:${b.final ? 'var(--gold)' : 'var(--boss-ink)'}">${esc(b.name)}${b.final ? ' (final)' : ''}</span><span style="font-family:var(--f-text);font-size:13px;color:var(--dim);text-align:right">${esc(b.rule)}</span>`).join('')}</div>`;
   } else if (tab === 'tags') {
     body = `<div class="kv">${Object.values(F.TAGS).map(t => `<span style="color:var(--cyan)">${esc(t.name)}</span><span style="font-family:var(--f-text);font-size:13px;color:var(--dim);text-align:right">${esc(t.desc)}</span>`).join('')}</div>`;
   } else {

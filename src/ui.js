@@ -13,8 +13,14 @@ const Store = {
 };
 const prog = Object.assign({ maxAnte: 0, wins: 0, stakeMax: 0, bestHand: 0, seen: {}, runs: 0 }, Store.get('prog', {}));
 const saveProg = () => Store.set('prog', prog);
-const opts = Object.assign({ speed: 1, sound: true, music: true, fps: false }, Store.get('opts', {}));
-const saveOpts = () => Store.set('opts', opts);
+const opts = Object.assign({ speed: 1, fps: false, haptic: true }, Store.get('opts', {}));
+// Volumes 0..1 (anciennes options : son / musique coupés = 0). sound et music restent vrais tant que le volume n'est pas à 0.
+if (opts.sfxVol == null) opts.sfxVol = opts.sound === false ? 0 : 1;
+if (opts.musicVol == null) opts.musicVol = opts.music === false ? 0 : 1;
+const syncOn = () => { opts.sound = opts.sfxVol > 0; opts.music = opts.musicVol > 0; };
+syncOn();
+const saveOpts = () => { syncOn(); Store.set('opts', opts); };
+const volGain = v => v * v;   // curseur 0..1 au carré : le changement s'entend sur toute la course
 
 /* ---------- Formatage ---------- */
 const fmt = n => { n = Math.floor(n); if (Math.abs(n) >= 1e9) return n.toExponential(2).replace('.', ',').replace('e+', 'e'); return n.toLocaleString('fr-FR').replace(/ | /g, ' '); };
@@ -185,10 +191,19 @@ function cardDesc(c) {
    Morceaux lus depuis music/<nom>.mp3 à côté du jeu (MP3 96 kbps) : main, shop, arcana, celestial, boss.
    Un morceau absent = silence. Fondu enchaîné entre écrans ; si le navigateur bloque la lecture, on réessaie au prochain clic. */
 const Music = {
-  els: {}, cur: null, want: 'main', vol: .35,
+  els: {}, cur: null, want: 'main', FADE: .8,
+  get vol() { return .35 * volGain(opts.musicVol); },
+  /* Le volume passe par un gain Web Audio : Safari sur iPhone ignore a.volume (toujours 1).
+     En file:// le navigateur rend un MediaElementSource muet (origine opaque) : on garde alors a.volume. */
+  get web() { return location.protocol !== 'file:' && !!Snd.ctx; },
   el(n) {
     if (!this.els[n]) { const a = new Audio(`music/${n}.mp3`); a.loop = true; a.preload = 'none'; a.volume = 0; a.onerror = () => { a.dead = true; }; this.els[n] = a; }
-    return this.els[n];
+    const a = this.els[n];
+    if (this.web && !a._g) {
+      try { const src = Snd.ctx.createMediaElementSource(a); a._g = Snd.ctx.createGain(); a._g.gain.value = 0; src.connect(a._g); a._g.connect(Snd.ctx.destination); a.volume = 1; }
+      catch (e) { a._g = null; }
+    }
+    return a;
   },
   play(n) {
     this.want = n;
@@ -201,24 +216,54 @@ const Music = {
     this.fade(a, this.vol);
   },
   fade(a, to, done) {
-    clearInterval(a._f); const step = (to - a.volume) / 20;
+    const id = a._fid = (a._fid || 0) + 1;            // seul le dernier fondu demandé finit le travail
+    clearInterval(a._f); clearTimeout(a._ft);
+    const end = () => { if (a._fid === id && done) done(); };
+    if (a._g) {
+      const g = a._g.gain, t = Snd.ctx.currentTime;
+      g.cancelScheduledValues(t); g.setValueAtTime(g.value, t); g.linearRampToValueAtTime(to, t + this.FADE);
+      a._ft = setTimeout(end, this.FADE * 1000);
+      return;
+    }
+    const step = (to - a.volume) / 20;
     a._f = setInterval(() => {
-      const v = a.volume + step;
-      if (step === 0 || (step > 0 && v >= to) || (step < 0 && v <= to)) { a.volume = to; clearInterval(a._f); if (done) done(); }
-      else a.volume = Math.max(0, Math.min(1, v));
-    }, 40);
+      const before = a.volume, v = before + step;
+      if (step === 0 || (step > 0 && v >= to) || (step < 0 && v <= to)) { a.volume = to; clearInterval(a._f); end(); return; }
+      a.volume = Math.max(0, Math.min(1, v));
+      if (a.volume === before) { clearInterval(a._f); end(); } // volume en lecture seule : on n'attend pas indéfiniment
+    }, this.FADE * 50);
   },
-  stopAll() { Object.values(this.els).forEach(a => { clearInterval(a._f); a.pause(); a.volume = 0; }); this.cur = null; },
+  stopAll() { Object.values(this.els).forEach(a => { a._fid = (a._fid || 0) + 1; clearInterval(a._f); clearTimeout(a._ft); a.pause(); if (a._g) a._g.gain.value = 0; else a.volume = 0; }); this.cur = null; },
+  /* Curseur Musique bougé : on applique tout de suite au morceau en cours. */
+  setVolume() {
+    if (!opts.music) { this.stopAll(); return; }
+    if (!this.cur) { this.forScreen(curScreen()); return; }
+    const a = this.els[this.cur]; if (!a) return;
+    a._fid = (a._fid || 0) + 1; clearInterval(a._f); clearTimeout(a._ft);
+    if (a._g) { const g = a._g.gain, t = Snd.ctx.currentTime; g.cancelScheduledValues(t); g.setTargetAtTime(this.vol, t, .05); }
+    else a.volume = this.vol;
+  },
   forScreen(id) { this.play(id === 'shop' ? 'shop' : id === 'game' && ui.run && ui.run.blind && ui.run.blind.boss ? 'boss' : 'main'); },
+  /* Appli en arrière-plan : on coupe la musique et le son, on reprend au retour. */
+  hidden() { const a = this.cur && this.els[this.cur]; if (a) a.pause(); if (Snd.ctx && Snd.ctx.state === 'running') Snd.ctx.suspend(); },
+  shown() {
+    if (Snd.ctx && Snd.ctx.state !== 'running') Snd.ctx.resume();
+    const a = this.cur && this.els[this.cur]; if (!a || !opts.music) return;
+    const p = a.play(); if (p && p.catch) p.catch(() => { this.cur = null; });
+  },
 };
-document.addEventListener('pointerdown', () => { if (opts.music && Music.want && !Music.cur) Music.play(Music.want); }, true);
+document.addEventListener('pointerdown', () => { if (opts.music && Music.want && !Music.cur) { Snd.init(); Music.play(Music.want); } }, true);
+document.addEventListener('visibilitychange', () => { if (document.hidden) Music.hidden(); else Music.shown(); });
 
 /* ---------- Son ---------- */
 const Snd = {
   ctx: null,
   get on() { return opts.sound; },
   init() {
-    if (!this.ctx) { try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { this.ctx = null; } }
+    if (!this.ctx) {
+      try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); this.out = this.ctx.createGain(); this.out.gain.value = volGain(opts.sfxVol); this.out.connect(this.ctx.destination); }
+      catch (e) { this.ctx = null; }
+    }
     if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
   },
   tone(f, dur, type, vol, slide, delay) {
@@ -228,7 +273,7 @@ const Snd = {
     o.type = type || 'square'; o.frequency.setValueAtTime(f, t);
     if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, f * slide), t + dur);
     g.gain.setValueAtTime(vol || .05, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
-    o.connect(g); g.connect(this.ctx.destination); o.start(t); o.stop(t + dur + .02);
+    o.connect(g); g.connect(this.out); o.start(t); o.stop(t + dur + .02);
   },
   noise(dur, vol, hp) {
     if (!this.on || !this.ctx) return;
@@ -236,7 +281,7 @@ const Snd = {
     for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
     const s = this.ctx.createBufferSource(), g = this.ctx.createGain(), f = this.ctx.createBiquadFilter();
     f.type = 'highpass'; f.frequency.value = hp || 1500; s.buffer = b; g.gain.value = vol || .08;
-    s.connect(f); f.connect(g); g.connect(this.ctx.destination); s.start();
+    s.connect(f); f.connect(g); g.connect(this.out); s.start();
   },
   deal() { this.noise(.06, .09, 2500); this.tone(900, .03, 'square', .02); },
   click() { this.tone(520, .04, 'square', .03); },
@@ -251,7 +296,44 @@ const Snd = {
   boss() { [196, 185, 175, 147].forEach((f, i) => this.tone(f, .22, 'sawtooth', .05, 1, i * .16)); },
   glass() { this.noise(.35, .12, 4000); [2093, 2637, 3136].forEach((f, i) => this.tone(f, .08, 'triangle', .03, 1, i * .04)); },
   pack() { this.noise(.4, .08, 600); [330, 440, 554, 659, 880].forEach((f, i) => this.tone(f, .1, 'triangle', .04, 1, .3 + i * .05)); },
+  setVolume() { if (this.out) this.out.gain.setTargetAtTime(volGain(opts.sfxVol), this.ctx.currentTime, .03); },
   magic() { [880, 1175, 1568].forEach((f, i) => this.tone(f, .12, 'triangle', .04, 1.2, i * .06)); },
+};
+
+/* ---------- Vibrations ---------- */
+/* Android : navigator.vibrate. iPhone : Safari n'a pas cette API ; depuis iOS 18, basculer un interrupteur
+   <input type="checkbox" switch> donne un petit retour haptique. Ça ne marche que juste après un tap
+   (le BUST après « Tirer »), et Apple peut le retirer : on essaie sans rien promettre. */
+const Haptic = {
+  sw: null,
+  get canVibrate() { return typeof navigator.vibrate === 'function'; },
+  get iosTrick() { return !this.canVibrate && /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1; },
+  get available() { return this.canVibrate || this.iosTrick; },
+  tick() {
+    if (!this.sw) {
+      const l = document.createElement('label'); l.setAttribute('aria-hidden', 'true');
+      l.style.cssText = 'position:fixed;left:-100px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden';
+      const i = document.createElement('input'); i.type = 'checkbox'; i.setAttribute('switch', ''); i.tabIndex = -1;
+      l.appendChild(i); document.body.appendChild(l); this.sw = l;
+    }
+    const prev = document.activeElement;
+    this.sw.click();
+    // l'interrupteur caché ne doit pas garder le focus
+    const inp = this.sw.firstChild; if (document.activeElement === inp) inp.blur();
+    if (prev && prev !== document.body && prev.isConnected && prev.focus) prev.focus({ preventScroll: true });
+  },
+  /* pattern : durées en ms, vibration / pause / vibration… (comme navigator.vibrate) */
+  play(pattern) {
+    if (!opts.haptic) return;
+    if (this.canVibrate) { try { navigator.vibrate(pattern); } catch (e) { /* refusé */ } return; }
+    if (!this.iosTrick) return;
+    let t = 0; pattern.forEach((d, k) => { if (k % 2 === 0) { if (t === 0) this.tick(); else setTimeout(() => this.tick(), t); } t += d; });
+  },
+  bust() { this.play([45, 35, 70]); },
+  warn() { this.play([30]); },
+  blackjack() { this.play([25, 45, 25, 45, 60]); },
+  big() { this.play([35, 30, 90]); },
+  win() { this.play([20, 40, 40]); },
 };
 
 /* ---------- Fond animé ---------- */
@@ -317,16 +399,21 @@ const BG = {
 };
 
 /* ---------- État ---------- */
-const ui = { run: null, busy: false, dealerShown: null, dealerRevealed: false, dealLimit: null, scoringHand: -1, fast: false, revealFd: false, setup: { deck: 0, stake: 0 } };
+const ui = { run: null, busy: false, dealerShown: null, dealerRevealed: false, dealLimit: null, scoringHand: -1, fast: false, revealFd: false, setup: { deck: 0, stake: 0, seed: '' } };
 const sleep = ms => new Promise(r => setTimeout(r, (ui.fast ? Math.min(ms, 40) : ms) / opts.speed));
 function applySpeed() { document.documentElement.style.setProperty('--sp', String(opts.speed)); }
 function show(id) { Tip.hide(); document.querySelectorAll('.screen').forEach(s => s.classList.toggle('on', s.id === id)); Music.forScreen(id); }
 const curScreen = () => { const s = document.querySelector('.screen.on'); return s ? s.id : 'title'; };
 function discover(id) { if (id && !prog.seen[id]) { prog.seen[id] = 1; saveProg(); } }
+/* Sauvegarde de la partie : la précédente est gardée en copie de secours (run.bak). */
 function persist() {
   const run = ui.run; if (!run) return;
-  if (['select', 'shop', 'ready'].includes(run.phase) && !run.pack) Store.set('run', F.save(run));
+  if (!['select', 'shop', 'ready'].includes(run.phase) || run.pack) return;
+  const prev = Store.get('run', null); if (prev) Store.set('run.bak', prev);
+  Store.set('run', F.save(run));
 }
+function clearRun() { Store.del('run'); Store.del('run.bak'); }
+const hasSavedRun = () => !!(Store.get('run', null) || Store.get('run.bak', null));
 
 /* ---------- Toasts ---------- */
 function toast(msg, kind) {
@@ -610,14 +697,14 @@ async function dealFlow() {
     if (e.type === 'pourpre') { const el = charmByUid(e.uid); popup(el, 'Désactivé', 'debuff'); trig(el); await sleep(500); }
     if (e.type === 'contre') { const i = ui.run.charms.findIndex(x => x.id === 'contre'); trig(charmSlot(i)); popup(charmSlot(i), 'Contre-Attaque !', 'info'); setMsg('Blackjack du croupier annulé !', 'good', true); Snd.coin(); await sleep(700); }
     if (e.type === 'dealerBJ') { ui.dealerRevealed = true; renderDealer(); Snd.flip(); setMsg('Blackjack du croupier…', 'bad', true); await sleep(900); return resolveFlow(); }
-    if (e.type === 'playerBJ') { setMsg('BLACKJACK !', 'gold', true); Snd.big(); sparks(window.innerWidth / 2, window.innerHeight * .7, 18); await sleep(800); return resolveFlow(); }
+    if (e.type === 'playerBJ') { setMsg('BLACKJACK !', 'gold', true); Snd.big(); Haptic.blackjack(); sparks(window.innerWidth / 2, window.innerHeight * .7, 18); await sleep(800); return resolveFlow(); }
   }
   setMsg('Tirer ou rester ?', 'info');
   ui.busy = false;
   renderActions(); renderPlayer();
 }
 async function bustFx() {
-  shakeScreen(); Snd.bust(); BG.set('bust'); setMsg('BUST !', 'bad', true);
+  shakeScreen(); Snd.bust(); Haptic.bust(); BG.set('bust'); setMsg('BUST !', 'bad', true);
   await sleep(650);
   BG.set(ui.run.blind.boss ? 'boss' : 'normal');
 }
@@ -634,7 +721,7 @@ async function onAction(a) {
   if (a === 'split') setMsg('Main de gauche d\'abord', 'info');
   if (a === 'double') setMsg('Double !', 'good', true);
   if (res.result === 'souffle') { setMsg('Second Souffle : bust annulé !', 'good', true); Snd.magic(); }
-  if (run.phase === 'bustChoice') { shakeScreen(); Snd.lose(); setMsg('Ça dépasse 21 ! Jeter la carte ?', 'bad', true); }
+  if (run.phase === 'bustChoice') { shakeScreen(); Snd.lose(); Haptic.warn(); setMsg('Ça dépasse 21 ! Jeter la carte ?', 'bad', true); }
   else if (res.result === 'bust' || a === 'acceptBust') { ui.busy = true; renderActions(); await bustFx(); ui.busy = false; }
   else if (res.result === 'twentyone') { setMsg('21 !', 'gold', true); Snd.coin(); }
   if (run.phase === 'player' && run.hands.length > 1 && (a === 'stand' || res.result)) setMsg(`Main ${run.cur + 1} sur ${run.hands.length}`, 'info');
@@ -731,7 +818,7 @@ async function animateResult(r, hi, dealerTotal) {
   await sleep(480);
   box.classList.remove('burst'); void box.offsetWidth; box.classList.add('burst');
   bigScore('+' + fmt(r.score));
-  if (r.score >= run.target * .5 || r.score >= 1000) Snd.big(); else Snd.win();
+  if (r.score >= run.target * .5 || r.score >= 1000) { Snd.big(); Haptic.big(); } else Snd.win();
   await sleep(850);
   box.classList.remove('fire');
 }
@@ -743,11 +830,12 @@ function noteProgress() {
   const run = ui.run;
   prog.maxAnte = Math.max(prog.maxAnte, run.ante);
   prog.bestHand = Math.max(prog.bestHand, run.stats.bestHand);
+  noteDaily(run);
   saveProg();
 }
 async function tableWonFlow() {
   const run = ui.run;
-  BG.set('win'); Snd.win();
+  BG.set('win'); Snd.win(); Haptic.win();
   setMsg(run.blind.boss ? 'BOSS VAINCU !' : 'TABLE BATTUE !', 'gold', true);
   sparks(window.innerWidth / 2, window.innerHeight * .2, 30);
   await sleep(900);
@@ -781,8 +869,9 @@ function victoryFlow() {
     <div class="kv"><span>Meilleure main</span><span>${fmt(run.stats.bestHand)}</span><span>Mains gagnées</span><span>${run.stats.handsWon}</span><span>Blackjacks</span><span>${run.stats.blackjacks}</span></div>
     ${run.stake < 7 ? `<p style="color:var(--gold)">${esc(F.STAKES[run.stake + 1].name)} débloquée !</p>` : ''}
     <p>Le mode infini continue : les objectifs explosent.</p>
+    ${seedLine(run)}
     <div class="btnrow"><button class="btn b-grey" id="mMenu">Menu</button><button class="btn b-gold" id="mGo">Mode infini</button></div>`,
-    m => { m.querySelector('#mMenu').onclick = () => { closeModal(); Store.del('run'); toTitle(); }; m.querySelector('#mGo').onclick = () => { closeModal(); showShop(); }; });
+    m => { m.querySelector('#mMenu').onclick = () => { closeModal(); clearRun(); toTitle(); }; m.querySelector('#mGo').onclick = () => { closeModal(); showShop(); }; });
 }
 function gameOverFlow() {
   const run = ui.run;
@@ -790,7 +879,7 @@ function gameOverFlow() {
   BG.set('bust'); Snd.boss();
   noteProgress();
   prog.runs++; saveProg();
-  Store.del('run');
+  clearRun();
   modal(`<h2 class="bad">PARTIE PERDUE</h2>
     <p>${run.blind.boss ? esc(F.BOSSES[run.blind.boss].name) + ' t\'a eu.' : 'Plus de mains.'} Score ${fmt(run.score)} sur ${fmt(run.target)}.</p>
     <div class="kv">
@@ -800,8 +889,13 @@ function gameOverFlow() {
       <span>Mains gagnées</span><span>${run.stats.handsWon}</span>
       <span>Record d'ante</span><span>${prog.maxAnte}</span>
     </div>
+    ${seedLine(run)}
+    <button class="btn b-purple" id="mSeed">Rejouer cette graine</button>
     <div class="btnrow"><button class="btn b-grey" id="mMenu">Menu</button><button class="btn b-gold" id="mAgain">Rejouer</button></div>`,
-    m => { m.querySelector('#mMenu').onclick = () => { closeModal(); toTitle(); }; m.querySelector('#mAgain').onclick = () => { closeModal(); showSetup(); }; });
+    m => {
+      m.querySelector('#mMenu').onclick = () => { closeModal(); toTitle(); }; m.querySelector('#mAgain').onclick = () => { closeModal(); showSetup(); };
+      m.querySelector('#mSeed').onclick = () => replaySeed(run);
+    });
 }
 
 /* ---------- Sélection de la table ---------- */
@@ -1269,20 +1363,56 @@ function showSetup() {
       <div class="px" style="padding:12px;display:grid;gap:8px"><div style="text-align:center;font-weight:700">Mise</div>
         <div class="stakes">${F.STAKES.map((s, i) => `<button class="stake ${i === st.stake ? 'sel' : ''}" data-s="${i}" style="--sc:${s.color}" ${i > prog.stakeMax ? 'disabled' : ''} aria-label="${esc(s.name)}"></button>`).join('')}</div>
         <div class="stakeinfo"><b style="color:${S.color}">${esc(S.name)}</b><br>${st.stake === 0 ? esc(S.desc) : 'Cumule : ' + F.STAKES.slice(1, st.stake + 1).map(x => esc(x.desc)).join(' · ')}</div></div>
+      <label class="seedin"><span>Graine</span><input id="sSeed" value="${esc(st.seed || '')}" placeholder="au hasard" maxlength="7" autocomplete="off" autocapitalize="characters" spellcheck="false" inputmode="text"></label>
       <div class="btnrow"><button class="btn b-grey" id="sBack">Retour</button><button class="btn b-gold" id="sGo" ${ok ? '' : 'disabled'}>Commencer</button></div>`;
+    const seedIn = $('#sSeed');
+    seedIn.oninput = () => { st.seed = seedIn.value.toUpperCase().replace(/[^0-9A-Z]/g, ''); if (seedIn.value !== st.seed) seedIn.value = st.seed; seedIn.classList.toggle('bad', !!st.seed && F.parseSeed(st.seed) == null); };
     $('#dPrev').onclick = () => { st.deck = (st.deck + DECK_IDS.length - 1) % DECK_IDS.length; Snd.click(); render(); };
     $('#dNext').onclick = () => { st.deck = (st.deck + 1) % DECK_IDS.length; Snd.click(); render(); };
     document.querySelectorAll('.stake').forEach(b => { b.onclick = () => { st.stake = +b.dataset.s; Snd.click(); render(); }; });
     $('#sBack').onclick = () => toTitle();
-    $('#sGo').onclick = () => { Snd.init(); Snd.big(); newGame(id, st.stake); };
+    $('#sGo').onclick = () => {
+      const seed = st.seed ? F.parseSeed(st.seed) : null;
+      if (st.seed && seed == null) { toast('Graine invalide : 1 à 7 lettres ou chiffres', 'bad'); return; }
+      Snd.init(); Snd.big(); st.seed = ''; newGame(id, st.stake, seed == null ? undefined : seed);
+    };
   };
   render();
 }
-function newGame(deck, stake) {
-  ui.run = F.newRun({ deck, stake });
-  Store.del('run');
+function newGame(deck, stake, seed, daily) {
+  ui.run = F.newRun({ deck, stake, seed, daily });
+  clearRun();
   showSelect();
 }
+/* ---------- Défi du jour ---------- */
+// Date locale (le défi change à minuit chez le joueur). Paquet tiré de la graine, mise blanche.
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const dayLabel = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' }); };
+function dailyRec() { const d = today(); if (!prog.daily || prog.daily.d !== d) prog.daily = { d, best: 0, won: false, tries: 0 }; return prog.daily; }
+function noteDaily(run) {
+  if (!run.daily || run.daily !== today()) return;
+  const r = dailyRec(); r.best = Math.max(r.best, run.ante); if (run.won) r.won = true;
+}
+function dailyLabel() {
+  const r = dailyRec();
+  return `Défi du jour<small>${r.tries ? `Record du jour : ante ${r.best}${r.won ? ' · gagné' : ''}` : esc(dayLabel(r.d))}</small>`;
+}
+function startDaily() {
+  const go = () => {
+    const d = today(), seed = F.dailySeed(d), deck = DECK_IDS[seed % DECK_IDS.length];
+    const r = dailyRec(); r.tries++; saveProg();
+    Snd.big(); newGame(deck, 0, seed, d);
+    toast(`Défi du ${dayLabel(d)} : ${F.DECKS[deck].name}`, 'level');
+  };
+  if (!hasSavedRun()) return go();
+  modal(`<h2>Défi du jour</h2><p>Ta partie en cours sera perdue.</p>
+    <div class="btnrow"><button class="btn b-grey" id="dNo">Annuler</button><button class="btn b-gold" id="dYes">Lancer le défi</button></div>`,
+    m => { m.querySelector('#dNo').onclick = closeModal; m.querySelector('#dYes').onclick = () => { closeModal(); go(); }; });
+}
+function seedLine(run) {
+  return `<p class="seedline">${run.daily ? `Défi du ${esc(dayLabel(run.daily))} · ` : ''}Graine <b>${F.seedCode(run.seed)}</b></p>`;
+}
+function replaySeed(run) { closeModal(); Snd.big(); newGame(run.deckId, run.stake, run.seed, null); }
 /* ---------- Compteur d'images par seconde ---------- */
 // Mesure en continu (une seule requête d'image par frame, coût négligeable).
 // stats() est aussi utilisé par les tests automatiques.
@@ -1315,23 +1445,31 @@ const FPS = {
     return { frames: n, fps: +(1000 / avg).toFixed(1), p1Low: +(1000 / h[Math.min(n - 1, Math.floor(n * .99))]).toFixed(1), worstMs: +h[n - 1].toFixed(1), over20ms: h.filter(x => x > 20).length };
   },
 };
+function hapticLabel() { return opts.haptic ? 'Vibrations : activées' : 'Vibrations : coupées'; }
 function fpsLabel() { return opts.fps ? 'Compteur FPS : affiché' : 'Compteur FPS : masqué'; }
-function soundLabel() { return opts.sound ? 'Son : activé' : 'Son : coupé'; }
-function musicLabel() { return opts.music ? 'Musique : activée' : 'Musique : coupée'; }
+const pct = v => Math.round(v * 100) + ' %';
+const volRow = (id, label, v) => `<label class="volrow"><span>${label}</span><input type="range" id="${id}" min="0" max="100" step="5" value="${Math.round(v * 100)}" aria-label="${label}"><b>${v > 0 ? pct(v) : 'coupé'}</b></label>`;
 function openOptions(inRun) {
   Snd.click();
   modal(`<h2>Options</h2>
     <div style="display:grid;gap:8px;text-align:left"><b>Vitesse des animations</b>
       <div class="btnrow">${[1, 2, 3, 4].map(v => `<button class="btn ${opts.speed === v ? 'b-purple' : 'b-grey'} mini" data-sp="${v}">×${v}</button>`).join('')}</div></div>
-    <button class="btn b-grey" id="oSound">${soundLabel()}</button>
-    <button class="btn b-grey" id="oMusic">${musicLabel()}</button>
+    <div class="vols">${volRow('oMusicV', 'Musique', opts.musicVol)}${volRow('oSfxV', 'Effets', opts.sfxVol)}</div>
+    ${Haptic.available ? `<button class="btn b-grey" id="oHaptic">${hapticLabel()}</button>` : ''}
     <button class="btn b-grey" id="oFps">${fpsLabel()}</button>
+    ${inRun && ui.run ? seedLine(ui.run) : ''}
     ${inRun ? '<button class="btn b-purple" id="oHow">Comment jouer</button><button class="btn b-red" id="oQuit">Abandonner la partie</button><button class="btn b-grey" id="oTitle">Sauvegarder et quitter</button>' : ''}
     <button class="btn b-gold" id="mClose">Fermer</button>`,
     m => {
       m.querySelectorAll('[data-sp]').forEach(b => { b.onclick = () => { opts.speed = +b.dataset.sp; saveOpts(); applySpeed(); openOptions(inRun); }; });
-      m.querySelector('#oSound').onclick = () => { opts.sound = !opts.sound; saveOpts(); Snd.init(); Snd.click(); openOptions(inRun); };
-      m.querySelector('#oMusic').onclick = () => { opts.music = !opts.music; saveOpts(); Snd.click(); if (opts.music) { Music.cur = null; Music.forScreen(curScreen()); } else Music.stopAll(); openOptions(inRun); };
+      const vol = (id, key, apply) => {
+        const r = m.querySelector('#' + id), out = r.parentNode.querySelector('b');
+        r.oninput = () => { opts[key] = +r.value / 100; syncOn(); out.textContent = opts[key] > 0 ? pct(opts[key]) : 'coupé'; Snd.init(); apply(); };
+        r.onchange = () => { saveOpts(); if (key === 'sfxVol') Snd.click(); };
+      };
+      vol('oMusicV', 'musicVol', () => Music.setVolume());
+      vol('oSfxV', 'sfxVol', () => Snd.setVolume());
+      const hb = m.querySelector('#oHaptic'); if (hb) hb.onclick = () => { opts.haptic = !opts.haptic; saveOpts(); Snd.click(); if (opts.haptic) Haptic.win(); openOptions(inRun); };
       m.querySelector('#oFps').onclick = () => { opts.fps = !opts.fps; saveOpts(); FPS.show(opts.fps); Snd.click(); openOptions(inRun); };
       m.querySelector('#mClose').onclick = closeModal;
       if (inRun) {
@@ -1339,14 +1477,15 @@ function openOptions(inRun) {
         m.querySelector('#oTitle').onclick = () => { persist(); closeModal(); toTitle(); };
         m.querySelector('#oQuit').onclick = () => {
           modal(`<h2 class="bad">Abandonner ?</h2><p>La partie en cours sera perdue.</p><div class="btnrow"><button class="btn b-grey" id="nNo">Non</button><button class="btn b-red" id="nYes">Abandonner</button></div>`,
-            mm => { mm.querySelector('#nNo').onclick = () => openOptions(true); mm.querySelector('#nYes').onclick = () => { Store.del('run'); closeModal(); ui.busy = false; toTitle(); }; });
+            mm => { mm.querySelector('#nNo').onclick = () => openOptions(true); mm.querySelector('#nYes').onclick = () => { clearRun(); closeModal(); ui.busy = false; toTitle(); }; });
         };
       }
     });
 }
 function toTitle() {
   show('title'); BG.set('normal');
-  $('#bContinue').hidden = !Store.get('run', null);
+  $('#bContinue').hidden = !hasSavedRun();
+  $('#bDaily').innerHTML = dailyLabel();
   // Un seul bouton doré : quand une partie peut reprendre, « Nouvelle partie » passe au second plan
   $('#bPlay').classList.toggle('b-gold', $('#bContinue').hidden);
   $('#bPlay').classList.toggle('b-purple', !$('#bContinue').hidden);
@@ -1355,8 +1494,14 @@ function toTitle() {
     .map((c, i) => cardHTML(c).replace('class="card', `style="--i:${i}" class="card`)).join('');
 }
 function continueGame() {
-  const s = Store.get('run', null); if (!s) return;
-  const run = F.load(s); if (!run) { Store.del('run'); toTitle(); return; }
+  const main = Store.get('run', null), bak = Store.get('run.bak', null);
+  let run = main && F.load(main);
+  if (!run && bak) { run = F.load(bak); if (run) toast('Sauvegarde abîmée : reprise à l\'étape précédente', 'bad'); }
+  if (!run) {
+    let v = 0; try { v = JSON.parse(main || bak).v | 0; } catch (e) { /* illisible */ }
+    if (v > F.SAVE_VERSION) { toast('Cette partie vient d\'une version plus récente du jeu : recharge la page', 'bad'); return; }
+    toast('Impossible de reprendre cette partie', 'bad'); clearRun(); toTitle(); return;
+  }
   ui.run = run;
   if (run.phase === 'shop' && run.shop) return showShop();
   if (run.phase === 'ready' && run.blind) {
@@ -1433,6 +1578,7 @@ function boot() {
   applySpeed();
   BG.init();
   $('#bPlay').onclick = () => { Snd.init(); Snd.click(); showSetup(); };
+  $('#bDaily').onclick = () => { Snd.init(); Snd.click(); startDaily(); };
   $('#bContinue').onclick = () => { Snd.init(); Snd.click(); continueGame(); };
   $('#bHow').onclick = () => { Snd.init(); howTo(); };
   $('#bCollection').onclick = () => { Snd.init(); openCollection(); };

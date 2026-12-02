@@ -218,16 +218,20 @@ function processTags(run, when) {
 function consumeTag(run, id) { const k = run.tags.indexOf(id); if (k < 0) return false; run.tags.splice(k, 1); return true; }
 
 /* ---------- Partie ---------- */
+/* Graine du défi du jour : même date = même partie pour tout le monde (FNV-1a, stable d'un navigateur à l'autre). */
+function dailySeed(date) { let h = 0x811c9dc5; for (const ch of 'fievre21:' + date) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193); } return h >>> 0; }
+const seedCode = seed => (seed >>> 0).toString(36).toUpperCase();
+function parseSeed(str) { const t = String(str || '').trim(); if (!/^[0-9a-z]{1,7}$/i.test(t)) return null; const n = parseInt(t, 36); return n <= 0xffffffff ? n >>> 0 : null; }
 function newRun(opts) {
   opts = opts || {};
   const seed = opts.seed != null ? opts.seed >>> 0 : Math.floor(Math.random() * 4294967296);
   const run = {
-    v: 2, seed, rs: seed, deckId: opts.deck || 'rouge', stake: opts.stake || 0,
+    v: SAVE_VERSION, seed, rs: seed, deckId: opts.deck || 'rouge', stake: opts.stake || 0,
     ante: 1, blindIdx: 0, money: CONFIG.startMoney, deck: [], charms: [], consumables: [], vouchers: [], tags: [],
     levels: {}, handPlays: {}, streak: 0, nextId: 1, burnCost: CONFIG.burn, jetsMod: 0,
     flags: {}, tf: {}, log: [], pendingPacks: [], bossesSeen: {}, skipped: [],
     stats: { bestHand: 0, bestType: '', handsWon: 0, handsPlayed: 0, arcanes: 0, etoiles: 0, etoilesSeen: {}, blackjacks: 0, skips: 0, removed: 0, jetsUnusedTotal: 0, tables: 0, sold: 0, maxAnte: 1 },
-    lastCons: null, phase: 'select', won: false, firstShop: true,
+    lastCons: null, phase: 'select', won: false, firstShop: true, daily: opts.daily || null,
   };
   attachRng(run);
   HAND_TYPE_IDS.forEach(t => { run.levels[t] = 1; run.handPlays[t] = 0; });
@@ -1054,16 +1058,37 @@ function charmDesc(run, inst) {
 }
 
 /* ---------- Sauvegarde ---------- */
+/* Chaque sauvegarde porte un numéro de format (v). Quand le format change :
+   monte SAVE_VERSION et ajoute une conversion MIGRATIONS[ancien] = run => run (garder les anciennes pour toujours).
+   Les champs ajoutés depuis sont complétés avec leur valeur par défaut, donc une simple nouvelle clé n'a pas besoin de conversion. */
+const SAVE_VERSION = 2;
+const MIGRATIONS = {
+  // 2: run => { ...; return run; },
+};
 function save(run) {
   const o = Object.assign({}, run);
+  o.v = SAVE_VERSION;
   o.drawPile = run.drawPile ? run.drawPile.map(c => c.id) : null;
   o.usedIds = run.usedIds ? [...run.usedIds] : null;
   o.hands = []; o.dealer = null; o.pack = null; o.log = [];
   return JSON.stringify(o);
 }
 function load(str) {
-  const run = JSON.parse(str);
-  if (!run || run.v !== 2) return null;
+  let run;
+  try { run = typeof str === 'string' ? JSON.parse(str) : str; } catch (e) { return null; }
+  if (!run || typeof run !== 'object' || !Array.isArray(run.deck)) return null;
+  let v = run.v | 0;
+  if (v > SAVE_VERSION) return null;                 // sauvegarde d'une version plus récente du jeu
+  while (v < SAVE_VERSION) {
+    if (!MIGRATIONS[v]) return null;                 // format trop ancien (v1 : 12 tables, incompatible)
+    run = MIGRATIONS[v](run); v++; run.v = v;
+  }
+  // champs ajoutés après coup : valeur par défaut d'une partie neuve
+  const fresh = newRun({ seed: run.seed, deck: run.deckId, stake: run.stake });
+  for (const k in fresh) if (!(k in run)) run[k] = fresh[k];
+  run.stats = Object.assign({}, fresh.stats, run.stats);
+  HAND_TYPE_IDS.forEach(t => { if (run.levels[t] == null) run.levels[t] = 1; if (run.handPlays[t] == null) run.handPlays[t] = 0; });
+  if (typeof run.rs !== 'number') run.rs = run.seed >>> 0;
   attachRng(run);
   const byId = new Map(run.deck.map(c => [c.id, c]));
   run.drawPile = run.drawPile ? run.drawPile.map(id => byId.get(id)).filter(Boolean) : null;
@@ -1087,7 +1112,7 @@ const H = {
 
 const API = Object.assign({}, D, {
   CONFIG, SUITS, SUIT_SYM, RANKS, H,
-  newRun, save, load, drain, blinds, skipBlind, startTable, dealHand, can, act, resolve, applyResult, endHand,
+  newRun, save, load, drain, SAVE_VERSION, dailySeed, seedCode, parseSeed, shuffle, blinds, skipBlind, startTable, dealHand, can, act, resolve, applyResult, endHand,
   finishTable, collectEarnings, makeShop, shopBuy, sellCharm, sellCons, moveCharm, leaveShop, rerollCost, itemPrice, packPrice, voucherPrice,
   openPack, packPick, packSkip, closePack, drawTirage, useCons, applyConsumable, consNeeds, consDef, consName,
   canRerollBoss, rerollBoss, handValue, isBlackjack, analyze, handTypeOf, handTypeStats, has, hasV, bossActive, activeBoss, isDebuffed,

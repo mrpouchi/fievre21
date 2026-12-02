@@ -20,6 +20,7 @@ Ou en local : ouvre `index.html` dans un navigateur. Le fichier est autonome : a
 - `music/` : musique d'ambiance (menu, boutique, Arcanes, Étoiles, boss), MP3 96 kbps
 - `src/build.py` : assemble le tout dans `index.html` et `fievre21.html`
 - `src/sim.js` : simulateur d'équilibrage (`node src/sim.js 2000`)
+- `src/test.js` : tests automatiques (`node src/test.js`) : intégrité du paquet sur ~10 000 mains, équité du mélange, même graine = même partie, sauvegarde
 - `AMELIORATIONS.md` : liste des 395 ajouts de la version 2
 
 ## Construire

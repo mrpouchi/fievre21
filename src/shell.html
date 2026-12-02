@@ -75,6 +75,22 @@ button:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
 .title-cards .card:nth-child(1) { --rot: -12deg; } .title-cards .card:nth-child(3) { --rot: 10deg; }
 .menu { display: grid; gap: 8px; width: min(300px, 100%); }
 .record { font-family: var(--f-num); font-size: 20px; color: var(--gold); }
+.vols { display: grid; gap: 6px; }
+.volrow { display: grid; grid-template-columns: 6.5em 1fr 4.5em; align-items: center; gap: 10px; font-weight: 700; min-height: 44px; }
+.volrow b { font: 20px var(--f-num); color: var(--gold); text-align: right; font-weight: 400; }
+.volrow input { -webkit-appearance: none; appearance: none; width: 100%; height: 44px; background: transparent; margin: 0; cursor: pointer; }
+.volrow input::-webkit-slider-runnable-track { height: 10px; background: var(--grey-d); box-shadow: 0 0 0 2px #000; }
+.volrow input::-moz-range-track { height: 10px; background: var(--grey-d); box-shadow: 0 0 0 2px #000; }
+.volrow input::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 28px; margin-top: -9px; background: var(--gold); border: 0; box-shadow: 0 0 0 2px #000, inset 0 -3px 0 rgba(0,0,0,.3); }
+.volrow input::-moz-range-thumb { width: 22px; height: 28px; background: var(--gold); border: 0; border-radius: 0; box-shadow: 0 0 0 2px #000, inset 0 -3px 0 rgba(0,0,0,.3); }
+.volrow input:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.seedline { color: var(--dim); font-size: 14px; margin: 0; }
+.seedline b { font-family: var(--f-num); font-size: 20px; color: var(--gold); letter-spacing: .08em; }
+.seedin { display: flex; align-items: center; gap: 10px; justify-content: center; font-weight: 700; }
+.seedin input { width: 9ch; min-height: 44px; padding: 4px 10px; background: #000; color: var(--gold); border: 2px solid var(--grey); font: 22px var(--f-num); letter-spacing: .08em; text-transform: uppercase; text-align: center; }
+.seedin input:focus { outline: none; border-color: var(--gold); }
+.seedin input.bad { border-color: var(--red-suit); }
+.seedin input::placeholder { color: var(--dim); font-size: 18px; letter-spacing: 0; text-transform: none; }
 
 /* ---------- Choix du paquet ---------- */
 #setup { justify-content: center; gap: 12px; padding-block: 16px; overflow-y: auto; }
@@ -615,6 +631,7 @@ svg.coin.pix image { image-rendering: pixelated; image-rendering: crisp-edges; }
     <div class="menu">
       <button class="btn b-gold" id="bContinue" style="min-height:58px;font-size:20px" hidden>Continuer</button>
       <button class="btn b-gold" id="bPlay" style="min-height:58px;font-size:20px">Nouvelle partie</button>
+      <button class="btn b-purple" id="bDaily">Défi du jour</button>
       <button class="btn b-purple" id="bCollection">Collection</button>
       <button class="btn b-purple" id="bHow">Comment jouer</button>
       <button class="btn b-grey" id="bOptionsT">Options</button>

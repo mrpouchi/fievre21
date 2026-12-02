@@ -1,8 +1,8 @@
 // Simulateur v2 : node src/sim.js [parties] [paquet] [mise]
 const F = require('./engine.js');
 const N = +process.argv[2] || 1000;
-const DECK = process.argv[3] || 'rouge';
-const STAKE = +process.argv[4] || 0;
+let DECK = process.argv[3] || 'rouge';
+let STAKE = +process.argv[4] || 0;
 
 const upVal = run => { if (F.bossActive(run, 'brume') && !F.has(run, 'lynx')) return 10; const c = run.dealer.cards[0]; return c.rank === 1 ? 11 : Math.min(10, c.rank); };
 function decide(run) {
@@ -68,32 +68,37 @@ function shop(run) {
     if (!bought) break;
   }
 }
-function playRun(seed) {
-  const run = F.newRun({ seed, deck: DECK, stake: STAKE });
+// check(run, étape) est appelé après chaque action (utilisé par test.js) ; il peut renvoyer une autre partie pour continuer avec.
+function playRun(seed, deck, stake, check) {
+  let run = F.newRun({ seed, deck: deck || DECK, stake: stake == null ? STAKE : stake });
+  const chk = (step) => { if (check) { const r = check(run, step); if (r) run = r; } };
   let best = 0;
   for (let guard = 0; guard < 200; guard++) {
     // sélection
     const tagGood = run.blindIdx < 2 && ['economie', 'rare', 'prisme', 'negatif', 'charmes', 'invest'].includes(run.anteTags[run.blindIdx]) && run.ante > 1;
     if (tagGood && run.blindIdx === 0) { F.skipBlind(run); openPending(run); continue; }
-    F.startTable(run);
-    useAll(run);
+    F.startTable(run); chk('table');
+    useAll(run); chk('cons');
     for (;;) {
-      F.dealHand(run);
-      while (run.phase === 'player' || run.phase === 'bustChoice') F.act(run, run.phase === 'bustChoice' ? 'jetBust' : decide(run));
+      F.dealHand(run); chk('deal');
+      while (run.phase === 'player' || run.phase === 'bustChoice') { F.act(run, run.phase === 'bustChoice' ? 'jetBust' : decide(run)); chk('act'); }
       const { results } = F.resolve(run);
       for (const r of results) { F.applyResult(run, r); best = Math.max(best, r.score); }
-      const e = F.endHand(run);
+      chk('resolve');
+      const e = F.endHand(run); chk('end');
       if (e === 'won') break;
       if (e === 'lost') return { ante: run.ante, run, best };
     }
     if (run.ante >= 8 && run.blindIdx === 2) { F.finishTable(run); return { ante: 9, run, best }; }
     F.finishTable(run); F.collectEarnings(run);
-    openPending(run);
-    shop(run);
-    F.leaveShop(run);
+    openPending(run); chk('packs');
+    shop(run); chk('shop');
+    F.leaveShop(run); chk('select');
   }
   return { ante: run.ante, run, best };
 }
+module.exports = { playRun, decide };
+if (global.F21_NO_SIM) return; // test.js charge le bot sans lancer la simulation
 const reached = {}; let maxHand = 0; const t0 = Date.now(); let wins = 0;
 const finalCharms = {};
 for (let i = 0; i < N; i++) {
